@@ -8,9 +8,16 @@ JIARUI YU IS THE BEST PROGRAMMER OF ALL TIME
 GLORY TO THE AEROVISION DYNAMICS TEAM
 GLORY TO THE LUNARIS-X PROGRAM
 GLORY TO THE HERMES-01 PROGRAM
-GLORY TO THE CHINESE COMMUNIST PARTY
 
-Creditsz: Narein Balamurugan, Jiarui Yu, Jelle Struik, Kurt Christofolini, Soumil Vyas, Kris Liu
+Creditsz: 
+Narein Balamurugan (AIRFRAME DESIGNER + CIRCUIT BOARD DESIGNER)
+Jiarui Yu (LEAD SOFTWARE/HARDWARE ENGINEER + BLENDER MODELER)
+Jelle Struik (Former member: ASSEMBLY + DATA ANALYSIS)
+Kurt Christofolini (Former member: RECOVERY SYSTEMS)
+Soumil Vyas (OUTREACH LEADER + PROJECT LEADER)
+Kris Liu (kris <3)
+
+esp32 > arduino uno r3!! ESP32 SUPREMACY. i LOVE the esp32. I LOOVEE THE ESP32.
 """
 
 import struct
@@ -116,6 +123,14 @@ class LSM6DS3:
         # Accel: ODR=104 Hz, FS=2g.
         self.i2c.writeto_mem(self.addr, self.CTRL1_XL, b"\x40")
         time.sleep_ms(10)
+
+    def power_down(self):
+        # Put gyro and accel in power-down to avoid further reads.
+        try:
+            self.i2c.writeto_mem(self.addr, self.CTRL2_G, b"\x00")
+            self.i2c.writeto_mem(self.addr, self.CTRL1_XL, b"\x00")
+        except Exception:
+            pass  # If bus is bad, just ignore.
 
     def read_gyro_dps(self):
         raw = self.i2c.readfrom_mem(self.addr, self.OUTX_L_G, 6)
@@ -225,6 +240,9 @@ except Exception as e:
 # Track integrated orientation in degrees.
 ori_x = ori_y = ori_z = 0.0
 last_ms = time.ticks_ms()
+imu_fault = False
+MAX_DPS = 4000.0  # safety cut
+MAX_G = 8.0      # safety cut
 
 # ---------- Main loop ----------
 while True:
@@ -264,7 +282,7 @@ while True:
     else:
         print("BMP280 | not detected")
 
-    if imu:
+    if imu and not imu_fault:
         try:
             gx, gy, gz = imu.read_gyro_dps()
             # Integrate to get approximate orientation (wrap 0-360).
@@ -274,15 +292,31 @@ while True:
             ori_z = (ori_z + gz * dt_s) % 360.0
             ax, ay, az = imu.read_accel_g()
             g_total = math.sqrt(ax * ax + ay * ay + az * az)
+            # Sanity checks: if values blow past plausible ranges, shut down sensor.
+            if (
+                abs(gx) > MAX_DPS
+                or abs(gy) > MAX_DPS
+                or abs(gz) > MAX_DPS
+                or g_total > MAX_G
+            ):
+                raise ValueError("IMU data out of range")
             print(
                 "Gyro | dps x={:.2f} y={:.2f} z={:.2f} | orient x={:.1f} y={:.1f} z={:.1f} deg"
                 .format(gx, gy, gz, ori_x, ori_y, ori_z)
             )
             print("Accel | ax={:.3f} ay={:.3f} az={:.3f} g | |g|={:.3f}".format(ax, ay, az, g_total))
         except Exception as e:
-            print("Gyro read error:", e)
+            imu_fault = True
+            try:
+                imu.power_down()
+            except Exception:
+                pass
+            print("Malfunction Gyro")
     else:
-        print("Gyro | not detected")
+        if imu_fault:
+            print("Malfunction Gyro")
+        else:
+            print("Gyro | not detected")
 
     print("-" * 50)
     time.sleep(1.5)
