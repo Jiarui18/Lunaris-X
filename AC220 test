@@ -1,0 +1,16 @@
+AC220 antenna test setup
+
+Config command to write to the radio (send over UART at 9600 8N1):
+w 433100 3 9 3 0
+
+Field order:
+- frequency: 418000–455000 kHz (use the team-assigned channel)
+- RF data rate index: 1/2/3/4 = 2400/4800/9600/19200 bps
+- RF output power: 0–9 (9 = 13 dBm / 20 mW max)
+- UART baud index: 0/1/2/3/4/5/6 = 1200/2400/4800/9600/19200/38400/57600 bps (use 3 for 9600)
+- parity: 0/1/2 = 8N1 / 8E1 / 8O1
+
+Test steps:
+- Configure both transceivers with the same command above.
+- Open a serial monitor at 9600 8N1 and send a short test message; confirm it is received on the partner radio.
+- Watch for consistent reception (no drops) and reasonable RSSI to validate the antenna link.

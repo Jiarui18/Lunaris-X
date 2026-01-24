@@ -1,29 +1,128 @@
-"""
-JIARUI YU IS THE BEST PROGRAMMER OF ALL TIME
-JIARUI YU IS THE BEST PROGRAMMER OF ALL TIME
-JIARUI YU IS THE BEST PROGRAMMER OF ALL TIME
-JIARUI YU IS THE BEST PROGRAMMER OF ALL TIME
-JIARUI YU IS THE BEST PROGRAMMER OF ALL TIME
-
-GLORY TO THE AEROVISION DYNAMICS TEAM
-GLORY TO THE LUNARIS-X PROGRAM
-GLORY TO THE HERMES-01 PROGRAM
-
-Creditsz: 
-Narein Balamurugan (AIRFRAME DESIGNER + CIRCUIT BOARD DESIGNER)
-Jiarui Yu (LEAD SOFTWARE/HARDWARE ENGINEER + BLENDER MODELER)
-Jelle Struik (Former member: ASSEMBLY + DATA ANALYSIS)
-Kurt Christofolini (Former member: RECOVERY SYSTEMS)
-Soumil Vyas (OUTREACH LEADER + PROJECT LEADER)
-Kris Liu (kris <3)
-
-esp32 > arduino uno r3!! ESP32 SUPREMACY. i LOVE the esp32. I LOOVEE THE ESP32.
-"""
-
 import struct
 import time
 import math
-from machine import I2C, Pin, UART
+import os
+from machine import I2C, Pin, UART, SPI
+
+SD_DEBUG = False
+
+log_file = None
+_sd_mounted = False
+SD_CHECK_INTERVAL_MS = 5000
+last_sd_check_ms = 0
+_no_sd_printed_this_loop = False
+
+
+def _mount_sd():
+    global _sd_mounted
+    if _sd_mounted:
+        return True
+    try:
+        os.stat("/sd")
+    except Exception:
+        try:
+            os.mkdir("/sd")
+        except Exception:
+            pass
+    try:
+        from machine import SDCard as HWSDCard
+        freqs = (400_000, 1_000_000, 4_000_000)
+        for freq in freqs:
+            try:
+                sd = HWSDCard(
+                    slot=2,
+                    sck=Pin(18),
+                    mosi=Pin(23),
+                    miso=Pin(19),
+                    cs=Pin(5),
+                    freq=freq,
+                )
+                vfs = os.VfsFat(sd)
+                os.mount(vfs, "/sd")
+                _sd_mounted = True
+                return True
+            except Exception as e:
+                if SD_DEBUG:
+                    print("SD init/mount failed at {} Hz: {}".format(freq, e))
+    except Exception:
+        pass
+    try:
+        import sdcard
+        spi = SPI(
+            2,
+            baudrate=4_000_000,
+            polarity=0,
+            phase=0,
+            sck=Pin(18),
+            mosi=Pin(23),
+            miso=Pin(19),
+        )
+        cs = Pin(5, Pin.OUT, value=1)
+        sd = sdcard.SDCard(spi, cs)
+        vfs = os.VfsFat(sd)
+        os.mount(vfs, "/sd")
+        _sd_mounted = True
+        return True
+    except Exception as e:
+        if SD_DEBUG:
+            print("SD fallback init/mount failed: {}".format(e))
+        return False
+
+
+def _open_log():
+    global log_file
+    try:
+        log_file = open("/sd/data.txt", "a")
+        return True
+    except Exception as e:
+        if SD_DEBUG:
+            print("SD open failed: {}".format(e))
+        log_file = None
+        return False
+
+
+def ensure_sd():
+    global last_sd_check_ms
+    if log_file:
+        return True
+    now = time.ticks_ms()
+    if time.ticks_diff(now, last_sd_check_ms) < SD_CHECK_INTERVAL_MS:
+        return False
+    last_sd_check_ms = now
+    if _mount_sd():
+        return _open_log()
+    return False
+
+
+def _sd_write(line):
+    global log_file, _sd_mounted
+    if not log_file:
+        return False
+    try:
+        log_file.write(line + "\n")
+        log_file.flush()
+        return True
+    except Exception as e:
+        if SD_DEBUG:
+            print("SD write error: {}".format(e))
+        try:
+            log_file.close()
+        except Exception:
+            pass
+        log_file = None
+        _sd_mounted = False
+        return False
+
+
+def log(line):
+    global _no_sd_printed_this_loop
+    print(line)
+    if log_file:
+        if _sd_write(line):
+            return
+    if not _no_sd_printed_this_loop:
+        print("No sd card so no data written")
+        _no_sd_printed_this_loop = True
 
 
 class BMP280:
@@ -31,16 +130,14 @@ class BMP280:
         self.i2c = i2c
         self.addr = addr
         self.sea_level_pa = sea_level_pa
-        # Try alternate address if needed.
-        if self.addr not in self.i2c.scan():
-            if 0x77 in self.i2c.scan():
+        scan = self.i2c.scan()
+        if self.addr not in scan:
+            if 0x77 in scan:
                 self.addr = 0x77
             else:
                 raise OSError("BMP280 not found")
         self._load_calibration()
-        # ctrl_meas: temp/press oversampling x1, normal mode.
         self.i2c.writeto_mem(self.addr, 0xF4, b"\x27")
-        # config: standby 500ms, filter off.
         self.i2c.writeto_mem(self.addr, 0xF5, b"\xA0")
 
     def _read16(self, reg, signed=False):
@@ -88,7 +185,7 @@ class BMP280:
         var1 = self.dig_P9 * p * p / 2147483648.0
         var2 = p * self.dig_P8 / 32768.0
         p = p + (var1 + var2 + self.dig_P7) / 16.0
-        return p  # Pascals
+        return p
 
     def read(self):
         data = self._read24(0xF7)
@@ -101,7 +198,6 @@ class BMP280:
         return temp_c, pressure_pa, altitude_m
 
 
-# ---------- LSM6DS3TR-C minimal gyro ----------
 class LSM6DS3:
     WHO_AM_I = 0x0F
     WHO_AM_I_VAL = 0x6A
@@ -112,25 +208,23 @@ class LSM6DS3:
 
     def __init__(self, i2c, addr=0x6A):
         self.i2c = i2c
-        self.addr = addr if addr in i2c.scan() else 0x6B
-        if self.addr not in i2c.scan():
+        scan = i2c.scan()
+        self.addr = addr if addr in scan else 0x6B
+        if self.addr not in scan:
             raise OSError("LSM6DS3 not found")
         who = self.i2c.readfrom_mem(self.addr, self.WHO_AM_I, 1)[0]
         if who != self.WHO_AM_I_VAL:
             raise OSError("Unexpected LSM6DS3 WHO_AM_I: 0x%02X" % who)
-        # Gyro: ODR=104 Hz, FS=2000 dps.
         self.i2c.writeto_mem(self.addr, self.CTRL2_G, b"\x4C")
-        # Accel: ODR=104 Hz, FS=2g.
         self.i2c.writeto_mem(self.addr, self.CTRL1_XL, b"\x40")
         time.sleep_ms(10)
 
     def power_down(self):
-        # Put gyro and accel in power-down to avoid further reads.
         try:
             self.i2c.writeto_mem(self.addr, self.CTRL2_G, b"\x00")
             self.i2c.writeto_mem(self.addr, self.CTRL1_XL, b"\x00")
         except Exception:
-            pass  # If bus is bad, just ignore.
+            pass
 
     def read_gyro_dps(self):
         raw = self.i2c.readfrom_mem(self.addr, self.OUTX_L_G, 6)
@@ -138,7 +232,6 @@ class LSM6DS3:
         x = struct.unpack("<h", bytes([x_l, x_h]))[0]
         y = struct.unpack("<h", bytes([y_l, y_h]))[0]
         z = struct.unpack("<h", bytes([z_l, z_h]))[0]
-        # 2000 dps full-scale => 70 mdps/LSB.
         scale = 0.07
         return x * scale, y * scale, z * scale
 
@@ -148,12 +241,10 @@ class LSM6DS3:
         x = struct.unpack("<h", bytes([x_l, x_h]))[0]
         y = struct.unpack("<h", bytes([y_l, y_h]))[0]
         z = struct.unpack("<h", bytes([z_l, z_h]))[0]
-        # 2g full-scale => 0.061 mg/LSB.
-        scale = 0.000061  # g per LSB
+        scale = 0.000061
         return x * scale, y * scale, z * scale
 
 
-# ---------- GPS helpers ----------
 def _dm_to_deg(dm, direction):
     if not dm:
         return None
@@ -220,32 +311,37 @@ def read_gps(uart, timeout_ms=800):
     return None
 
 
-# ---------- Setup buses and sensors ----------
 i2c = I2C(0, sda=Pin(21), scl=Pin(22), freq=400000)
 uart_gps = UART(2, baudrate=9600, rx=16, tx=17, timeout=1000, rxbuf=1024)
 
 bmp = None
 imu = None
 
+if _mount_sd():
+    _open_log()
+
 try:
     bmp = BMP280(i2c)
 except Exception as e:
-    print("BMP280 init failed:", e)
+    log("BMP280 init failed: {}".format(e))
 
 try:
     imu = LSM6DS3(i2c)
 except Exception as e:
-    print("LSM6DS3 init failed:", e)
+    log("LSM6DS3 init failed: {}".format(e))
 
-# Track integrated orientation in degrees.
-ori_x = ori_y = ori_z = 0.0
+ori_x = 0.0
+ori_y = 0.0
+ori_z = 0.0
 last_ms = time.ticks_ms()
 imu_fault = False
-MAX_DPS = 4000.0  # safety cut
-MAX_G = 8.0      # safety cut
+MAX_DPS = 4000.0
+MAX_G = 8.0
 
-# ---------- Main loop ----------
 while True:
+    _no_sd_printed_this_loop = False
+    ensure_sd()
+
     now = time.ticks_ms()
     dt_ms = time.ticks_diff(now, last_ms)
     last_ms = now
@@ -265,58 +361,44 @@ while True:
             parts.append("speed={:.1f} km/h".format(gps_data["speed_kmh"]))
         if "time" in gps_data:
             parts.append("utc={}".format(gps_data["time"]))
-        print("GPS | " + " ".join(parts))
+        log("GPS | " + " ".join(parts))
     else:
-        print("GPS | waiting for fix...")
+        log("GPS | waiting for fix...")
 
     if bmp:
         try:
             temp_c, pressure_pa, alt_m = bmp.read()
-            print(
-                "BMP280 | temp={:.2f}C pressure={:.2f} hPa alt~{:.1f} m".format(
-                    temp_c, pressure_pa / 100.0, alt_m
-                )
-            )
+            log("BMP280 | temp={:.2f}C pressure={:.2f} hPa alt~{:.1f} m".format(temp_c, pressure_pa / 100.0, alt_m))
         except Exception as e:
-            print("BMP280 read error:", e)
+            log("BMP280 read error: {}".format(e))
     else:
-        print("BMP280 | not detected")
+        log("BMP280 | not detected")
 
     if imu and not imu_fault:
         try:
             gx, gy, gz = imu.read_gyro_dps()
-            # Integrate to get approximate orientation (wrap 0-360).
             dt_s = dt_ms / 1000.0
             ori_x = (ori_x + gx * dt_s) % 360.0
             ori_y = (ori_y + gy * dt_s) % 360.0
             ori_z = (ori_z + gz * dt_s) % 360.0
             ax, ay, az = imu.read_accel_g()
             g_total = math.sqrt(ax * ax + ay * ay + az * az)
-            # Sanity checks: if values blow past plausible ranges, shut down sensor.
-            if (
-                abs(gx) > MAX_DPS
-                or abs(gy) > MAX_DPS
-                or abs(gz) > MAX_DPS
-                or g_total > MAX_G
-            ):
+            if abs(gx) > MAX_DPS or abs(gy) > MAX_DPS or abs(gz) > MAX_DPS or g_total > MAX_G:
                 raise ValueError("IMU data out of range")
-            print(
-                "Gyro | dps x={:.2f} y={:.2f} z={:.2f} | orient x={:.1f} y={:.1f} z={:.1f} deg"
-                .format(gx, gy, gz, ori_x, ori_y, ori_z)
-            )
-            print("Accel | ax={:.3f} ay={:.3f} az={:.3f} g | |g|={:.3f}".format(ax, ay, az, g_total))
-        except Exception as e:
+            log("Gyro | dps x={:.2f} y={:.2f} z={:.2f} | orient x={:.1f} y={:.1f} z={:.1f} deg".format(gx, gy, gz, ori_x, ori_y, ori_z))
+            log("Accel | ax={:.3f} ay={:.3f} az={:.3f} g | |g|={:.3f}".format(ax, ay, az, g_total))
+        except Exception:
             imu_fault = True
             try:
                 imu.power_down()
             except Exception:
                 pass
-            print("Malfunction Gyro")
+            log("Malfunction Gyro")
     else:
         if imu_fault:
-            print("Malfunction Gyro")
+            log("Malfunction Gyro")
         else:
-            print("Gyro | not detected")
+            log("Gyro | not detected")
 
-    print("-" * 50)
+    log("-" * 50)
     time.sleep(1.5)
